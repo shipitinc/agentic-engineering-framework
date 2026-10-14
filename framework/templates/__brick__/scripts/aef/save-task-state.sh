@@ -19,6 +19,12 @@
 #   blocked / parked / ... -> `- [!] <content> **(blocked — awaiting human)**`
 #   cancelled / canceled   -> `- [-] <content> **(cancelled)**`
 #
+# Task content is folded to a single line before it is written: this file IS the
+# control structure the other two adapters parse, so a newline inside one task
+# title would forge arbitrary lines - including an in-progress task line - and a
+# single unescaped title could then drive a lane through its whole stop-guard
+# escalation window.
+#
 # A declared human gate in the task CONTENT is also honoured for `in_progress`
 # items, because the canonical `todo_write` vocabulary is
 # `pending | in_progress | completed` and has no "parked" status at all: a lane
@@ -103,6 +109,19 @@ def is_parked_by_content(content):
     return any(marker in lowered for marker in HUMAN_GATE_MARKERS)
 
 
+def one_line(content):
+    # Task content is written into ONE markdown line. A newline inside it would
+    # forge whole extra lines - including a `- [~] ... **(in progress)**` line
+    # that the stop guard then treats as real in-flight work and load buckets as
+    # a real task. Folding line breaks (and any other control character) to a
+    # space makes the structure of the file unforgeable from task content,
+    # without altering any ordinary title.
+    folded = "".join(
+        " " if (ch in "\r\n\t\v\f" or ord(ch) < 0x20) else ch for ch in str(content)
+    )
+    return folded.strip()
+
+
 def is_state(status, names, prefixes):
     status = status.strip().lower().replace(" ", "_")
     if status in names:
@@ -113,7 +132,8 @@ def is_state(status, names, prefixes):
 pending, parked, cancelled, completed = [], [], [], []
 for t in todos:
     status = str(t.get("status", "pending"))
-    content = t.get("content", "")
+    # FOLDED HERE, ONCE, so every section below is structurally unforgeable.
+    content = one_line(t.get("content", ""))
     if status.strip().lower() == "completed":
         completed.append(content)
     elif is_state(status, PARKED, ("blocked", "parked", "waiting_for_human", "needs_human")):

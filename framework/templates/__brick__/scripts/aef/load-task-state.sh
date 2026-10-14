@@ -55,6 +55,24 @@ content = sys.stdin.read()
 HEADING = re.compile(r"^#\s+(.*)$")
 TASK_LINE = re.compile(r"^-\s*\[(.)\]\s*(.*)$")
 
+# The trailing status marker `save-task-state.sh` appends is NOT part of the
+# task content, and check-task-state.sh matches scope against the content with
+# the marker removed. The same removal is done here so the two adapters cannot
+# diverge on where the text ends: leaving the marker on made a task whose
+# content ended in the lane path match here but not there.
+STATUS_MARKERS = (
+    "**(in progress)**",
+    "**(blocked — awaiting human)**",
+    "**(cancelled)**",
+)
+
+
+def task_content(text):
+    for marker in STATUS_MARKERS:
+        if text.endswith(marker):
+            return text[: -len(marker)].strip()
+    return text
+
 KNOWN = {
     "pending tasks": "open",
     "parked tasks": "parked",
@@ -102,16 +120,36 @@ blocks.append((heading, body))
 # *between* separators (`/wt/parking`) yet must never be part of a longer
 # component (`parking-2`, `parking2`, `lane-parking`).
 #
-# This block is kept identical to the one in check-task-state.sh: a task that is
-# "mine" to one adapter and "not mine" to the other is a defect.
+# A term that starts the text or ends it has no neighbour on that side, so that
+# side is a satisfied boundary by definition. This must be tested for rather than
+# inferred from a sentinel: `"" in "-_."` is True in Python, so an empty-string
+# sentinel for "no neighbour" is classified as a component character and
+# `not extends("")` is False - which silently rejected every term anchored at
+# offset 0 or at end of text. The realistic `Worktree: <path>` annotation, and a
+# task whose content simply *is* the path, ended there - so this adapter filed
+# the own work of this lane under "Manager-owned, do not act".
+#
+# A bare worktree basename is further restricted to path-component position: it
+# must be immediately preceded by `/` or `\`. Worktrees are routinely named
+# after ordinary English (`lane`, `main`, `review`), and a word-level match
+# claimed the Manager task "PartnerHub CI lane" for a worktree called `lane` -
+# re-creating the very loop this scoping was fixed for. The basename term exists
+# to bridge a differently-spelled path (`/var/wt/parking` vs `/private/var/wt/
+# parking`), and in that job it always sits behind a separator. A full path is
+# unambiguous and keeps ordinary boundary matching; an `AEF_TASK_ID` is a word,
+# not a path component, so it also keeps ordinary boundary matching.
+#
+# This block is kept byte-identical to the one in check-task-state.sh: a task that
+# is "mine" to one adapter and "not mine" to the other is a defect.
+# BEGIN lane-scope matcher - byte-identical in every task-state adapter
 terms = []
 lane = lane_dir.strip().rstrip("/")
 if lane:
     terms.append((lane, "path"))
     terms.append((os.path.realpath(lane).rstrip("/"), "path"))
-    terms.append((os.path.basename(lane), "name"))
+    terms.append((os.path.basename(lane), "basename"))
 if lane_task_id.strip():
-    terms.append((lane_task_id.strip(), "name"))
+    terms.append((lane_task_id.strip(), "id"))
 
 
 def _component_char(ch):
@@ -122,15 +160,24 @@ def _path_char(ch):
     return ch.isalnum() or ch in "-_./\\"
 
 
-def _term_matches(text, term, extends):
+def _is_separator(ch):
+    return ch in "/\\"
+
+
+def _term_matches(text, term, extends, component_only=False):
     if not term:
         return False
     idx = text.find(term)
     while idx != -1:
         end = idx + len(term)
-        before = text[idx - 1] if idx > 0 else ""
-        after = text[end] if end < len(text) else ""
-        if not extends(before) and not extends(after):
+        # No neighbour on that side means no boundary violation on that side.
+        # (`before`/`after` are never "" here, so `_component_char("")` can never
+        # be mistaken for a component character.)
+        ok_before = idx == 0 or not extends(text[idx - 1])
+        ok_after = end >= len(text) or not extends(text[end])
+        if component_only and (idx == 0 or not _is_separator(text[idx - 1])):
+            ok_before = False
+        if ok_before and ok_after:
             return True
         idx = text.find(term, idx + 1)
     return False
@@ -138,10 +185,16 @@ def _term_matches(text, term, extends):
 
 def in_scope(text):
     for term, kind in terms:
-        boundary = _path_char if kind == "path" else _component_char
-        if _term_matches(text, term, boundary):
+        if kind == "path":
+            if _term_matches(text, term, _path_char):
+                return True
+        elif kind == "basename":
+            if _term_matches(text, term, _component_char, True):
+                return True
+        elif _term_matches(text, term, _component_char):
             return True
     return False
+# END lane-scope matcher
 
 
 mine, theirs, closed, other = [], [], [], []
@@ -168,7 +221,7 @@ for head, lines in blocks:
         text = stripped if match is None else match.group(2)
         if kind == "completed":
             closed.append(stripped)
-        elif in_scope(text):
+        elif in_scope(task_content(text)):
             mine.append(stripped)
         else:
             theirs.append(stripped)
