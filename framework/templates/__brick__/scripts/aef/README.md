@@ -10,9 +10,46 @@ framework depends on these adapters existing or being wired.
 |--------|---------|
 | `validate-report.sh` | Mechanical admission check for a lane `report.md` before the Manager acts on it. **The one script here that is part of the shipped policy**: the orchestrator skill calls it (or its equivalent checks) before consuming a lane result. Fails closed: non-zero exit plus a named `VIOLATION:` per defect. |
 | `task-metrics.py` | Optional offline task/run events and JSON/Markdown duration, rework, and QA summaries. Python 3.9+ standard library; no lifecycle authority. See [TASK_METRICS.md](../../docs/engineering/TASK_METRICS.md). |
-| `save-task-state.sh` | Reads a Devin-shaped `todo_write` hook JSON event from stdin and persists it to `$AEF_STATE_DIR/task-state.md` (`# Pending Tasks` / `# Completed Tasks`), preserving `active-worktrees.md` when present. Always exits 0. |
-| `load-task-state.sh` | Session-start adapter: emits the persisted task state back as hook context so in-flight work survives crash/compaction. Always exits 0. |
-| `check-task-state.sh` | Stop-style adapter: reports unreconciled in-progress tasks so the task list is accurate before the session ends. Always exits 0. |
+| `save-task-state.sh` | Reads a Devin-shaped `todo_write` hook JSON event from stdin and persists it to `$AEF_STATE_DIR/task-state.md` (`# Pending Tasks` / `# Parked Tasks` / `# Cancelled Tasks` / `# Completed Tasks`), preserving `active-worktrees.md` when present. Always exits 0. |
+| `load-task-state.sh` | Session-start adapter: emits the persisted task state back as hook context so a lane can pick up **its own** work after crash/compaction. Always exits 0. |
+| `check-task-state.sh` | Stop-style adapter: reports unreconciled **in-progress** tasks so the task list is accurate before the session ends. Always exits 0. |
+
+## Task-state markers
+
+`save-task-state.sh` maps a host todo status to a distinct file marker, so the
+distinction survives the round-trip through `task-state.md`:
+
+| Host status | Marker | Meaning |
+|---|---|---|
+| `in_progress` | `- [~] … **(in progress)**` | Unfinished, agent-doable work |
+| `pending` | `- [ ] …` | Not started |
+| `blocked`, `parked`, `waiting_for_human`, … | `- [!] … **(blocked — awaiting human)**` | Parked on a Human Decision — a **legal terminal state** |
+| `cancelled`, `canceled`, `dropped`, … | `- [-] … **(cancelled)**` | Will never be resumed |
+| `completed` | `- [x] …` | Done |
+
+Two consequences the markers exist to prevent:
+
+- **`blocked` must not collapse into `in_progress`.** A lane has no legal remedy
+  for an in-progress item it cannot finish (only the Manager may advance
+  lifecycle state), so a stop-guard keyed on `- [~]` deadlocks such a lane into
+  re-emitting its block message until the session is cut. `check-task-state.sh`
+  therefore fires only on `- [~]`, and names **three** remedies — the third being
+  "write `report.md`, emit your single `RESULT:` line, stop; the task list stays
+  Manager-owned".
+- **`blocked` must not collapse into `pending` either**, or the next session is
+  told to go and finish it.
+
+`load-task-state.sh` reads the same file but re-buckets it against a determinable
+lane scope (this lane's worktree path, and optionally `AEF_TASK_ID`). Items that
+are not scoped to the lane are emitted under an explicit *out of scope — Manager-owned,
+do not act* heading, because `AEF_PROJECT_DIR` / `AEF_STATE_DIR` are inherited
+from the Manager and the appended worktree map routinely lists lanes in **other
+repositories**. Re-dispatching, re-queuing, or re-ordering a task is stated there
+as a Manager-only action; a lane records it and reports.
+
+Legacy `task-state.md` files written before the parked/cancelled sections existed
+still parse: sections are keyed by heading, so a missing heading simply yields an
+empty bucket.
 | `launch-preflight-check.sh` | Parameterizable pre-flight check for a subagent lane: required tools on PATH, worktree exists and is registered, expected branch checked out, HEAD recorded, and the worktree is **not** inside OS temporary space. |
 
 ## Wiring

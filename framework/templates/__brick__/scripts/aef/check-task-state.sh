@@ -5,6 +5,12 @@
 # marked in progress, emits a hook event that asks the agent to reconcile the
 # task list before stopping, so a crash cannot silently lose in-flight work.
 # Always exits 0 — advisory only.
+#
+# Only `- [~] … **(in progress)**` fires this guard. A `- [!] … **(blocked —
+# awaiting human)**` item is a *parked* task: a Human Decision is outstanding, so
+# there is no agent-doable work and no legitimate agent-side reconciliation. It
+# is a legal terminal state for a specialist lane, and blocking on it deadlocks
+# the lane into re-emitting this same message until the session is cut.
 
 set -u
 
@@ -22,7 +28,7 @@ import json, sys
 tasks = sys.stdin.read().strip()
 print(json.dumps({
     'decision': 'block',
-    'reason': 'You have in-progress tasks that have not been completed:\n' + tasks + '\n\nBefore stopping, either:\n1. Complete the task and update the task list, or\n2. Update the task list to reflect the current state so it can be resumed after a crash.\n\nThis ensures no work is lost if the session crashes.'
+    'reason': 'You have in-progress tasks that have not been completed:\n' + tasks + '\n\nBefore stopping, either:\n1. Complete the task and update the task list, or\n2. Update the task list to reflect the current state so it can be resumed after a crash, or\n3. If you are a specialist lane that cannot finish these tasks (for example they are parked on a human decision, or they are not yours), do NOT edit the task list at all. Your terminal state is your report.md on disk plus exactly one RESULT: line. Write the report, name the unfinished items under Unresolved issues, emit the RESULT: line and stop - that fully satisfies this guard, and the task list stays Manager-owned.\n\nThis ensures no work is lost if the session crashes.'
 }))
 "
   else

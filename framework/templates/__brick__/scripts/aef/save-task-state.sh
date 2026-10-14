@@ -2,10 +2,22 @@
 # save-task-state.sh — OPTIONAL host adapter: persist the agent's task list.
 #
 # Reads a `todo_write`-style hook JSON event from stdin and writes
-# `$AEF_STATE_DIR/task-state.md` (default `.devin/`) with `# Pending Tasks` / `# Completed Tasks` sections,
-# so in-flight work survives a crash or session restart. If
+# `$AEF_STATE_DIR/task-state.md` (default `.devin/`) with `# Pending Tasks` /
+# `# Parked Tasks` / `# Cancelled Tasks` / `# Completed Tasks` sections, so
+# in-flight work survives a crash or session restart. If
 # `$AEF_STATE_DIR/active-worktrees.md` exists its contents are appended so the
 # worktree mapping survives alongside the task list.
+#
+# Status mapping. Every host status that can mean "a human must act" or
+# "this will never happen" gets its OWN marker, because collapsing it into
+# `pending` loses the distinction on the round-trip and hands the next session
+# a task it must neither resume nor re-dispatch:
+#
+#   completed              -> `- [x] <content>`
+#   in_progress            -> `- [~] <content> **(in progress)**`
+#   pending (and unknown)  -> `- [ ] <content>`
+#   blocked / parked / ... -> `- [!] <content> **(blocked — awaiting human)**`
+#   cancelled / canceled   -> `- [-] <content> **(cancelled)**`
 #
 # This is a reference adapter, not framework policy: wiring it to a host hook
 # (e.g. `.devin/hooks`) is product-side. It ALWAYS exits 0 — a hook must never
@@ -39,17 +51,45 @@ if not todos:
 
 now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-pending = []
-completed = []
+# A task parked on a human is a legal terminal state for a lane. It must never
+# be written as `- [~] **(in progress)**` (the stop-guard fires on that and a
+# lane has no legal remedy) nor as `- [ ]` (the session-start adapter then
+# tells the next session to go and finish it). Hosts spell this several ways.
+PARKED = {
+    "blocked", "parked", "on_hold", "on-hold", "onhold", "onhold_human",
+    "waiting_for_human", "waiting-on-human", "awaiting_human",
+    "needs_human", "needs-human", "human_blocked", "human-blocked",
+    "blocked_on_human", "blocked-on-human",
+}
+# A cancelled task will never be resumed. Writing it as `- [ ]` invents
+# outstanding work that no session can ever discharge.
+CANCELLED = {
+    "cancelled", "canceled", "dropped", "wontfix", "wont_fix", "not-doing",
+    "superseded", "obsolete",
+}
+
+
+def is_state(status, names, prefixes):
+    status = status.strip().lower().replace(" ", "_")
+    if status in names:
+        return True
+    return any(status.startswith(prefix) for prefix in prefixes)
+
+
+pending, parked, cancelled, completed = [], [], [], []
 for t in todos:
-    status = t.get("status", "pending")
+    status = str(t.get("status", "pending"))
     content = t.get("content", "")
-    if status == "completed":
+    if status.strip().lower() == "completed":
         completed.append(content)
+    elif is_state(status, PARKED, ("blocked", "parked", "waiting_for_human", "needs_human")):
+        parked.append(f"- [!] {content} **(blocked — awaiting human)**")
+    elif is_state(status, CANCELLED, ("cancelled", "canceled", "wont_fix", "wontfix")):
+        cancelled.append(f"- [-] {content} **(cancelled)**")
+    elif status.strip().lower() == "in_progress":
+        pending.append(f"- [~] {content} **(in progress)**")
     else:
-        mark = "~" if status == "in_progress" else " "
-        suffix = " **(in progress)**" if status == "in_progress" else ""
-        pending.append(f"- [{mark}] {content}{suffix}")
+        pending.append(f"- [ ] {content}")
 
 lines = [
     "# Task State",
@@ -60,6 +100,10 @@ lines = [
     "",
 ]
 lines.extend(pending or ["_(none)_"])
+lines.extend(["", "# Parked Tasks", ""])
+lines.extend(parked or ["_(none)_"])
+lines.extend(["", "# Cancelled Tasks", ""])
+lines.extend(cancelled or ["_(none)_"])
 lines.extend(["", "# Completed Tasks", ""])
 lines.extend(f"- [x] {c}" for c in completed)
 lines.append("")

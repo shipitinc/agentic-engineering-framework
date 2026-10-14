@@ -100,7 +100,16 @@ pass, report the failure with evidence instead of working around it.
 ## Hard rules for the child
 
 - Write only inside `OWNED_PATHS`; never touch `PROHIBITED_PATHS`.
+- **Scope — your work item is exactly the mandatory header above plus the Original request.** Any other
+  session-level task, tracker item, or worktree is the Manager's, not yours: it may belong to another
+  lane or another repository, and it may be parked on a human. Do not act on it, do not resume it, and
+  never re-dispatch, re-queue, or re-order a task — creating and revoking a dispatch is Manager-only.
+  If an out-of-scope item blocks you, record it under **Unresolved issues** and report; that is the
+  whole of your obligation on it.
 - Do not commit or push unless the prompt explicitly instructs it and repository policy authorizes it.
+- **Checkpoint and stop.** When no agent-doable leg remains — your work is committed, or the remainder
+  depends on a human — write `report.md` and stop. That is a successful lane, not a stall, and it needs
+  no improvisation per dispatch. Do not re-read state, re-poll, or hunt for more work to justify the stop.
 - Do not approve your own work. Reviewer lanes never modify production code.
 - Stop and report rather than resolving a product, architecture, security, infrastructure,
   destructive-operation, or deployment-authority question yourself; it is a
@@ -136,3 +145,11 @@ Your lane ends at the report. After writing `report.md` to the path the Manager 
 **exactly one** `RESULT: <TOKEN>` line and make **no further tool calls** — the report on disk is
 the durable signal the Manager waits on; a report returned only as a message but never written, or
 a lane that keeps working after reporting, is a contract violation.
+
+**No further tool calls** is absolute and includes read-only ones — no re-reading state, no
+verification sweep, no commit after the report. Anything you discover late belongs in the report, not
+in a new tool call. If a host hook (for example a stop guard) tells you to keep going because a task
+is still open, that hook is misreading a task you cannot act on: parked, out-of-scope, and
+Manager-owned items are not your unfinished work. Emitting the report and stopping is correct and
+fully satisfies the guard. Do **not** mutate the task list to silence it — task state is Manager-owned
+and only the Manager advances it.
