@@ -993,6 +993,8 @@ String? _getExpectedBrickHash(String revision) {
         '9baa0ad8428bfc2e8ac5a1151c2ca633c6f7201af12676c7873dd3546c287e27',
     'cc362d7d0a0f4f394cd595099207a2fe1d8de378':
         '14121067f2a4d34c71b93f4e128bc135edda69c2e75654f63daa145b4b15f71e',
+    'dbcde7bee1cae19a4ab75f26bd2b0dd422e96b68':
+        '5c0cf4f316e157577460aeee5e80e5e16b9ec93b3388014379f7cf71298b533a',
     // Add future revision hashes here as they are released
   };
   return knownHashes[revision];
