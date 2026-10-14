@@ -19,9 +19,18 @@ import 'package:test/test.dart';
 /// - `blocked` / `parked` survive the round-trip as their own marker and never
 ///   trip the stop guard, while `in_progress` still does.
 /// - `cancelled` is never conflated with `pending`.
+/// - an `in_progress` item whose own text declares a human gate is persisted as
+///   parked, because the canonical `todo_write` vocabulary has no "parked"
+///   status at all.
+/// - the stop guard blocks only on tasks scoped to the current lane, escalates
+///   with materially different text, and finally yields — the loop of
+///   GitHub issue #7, which a lane had no legal remedy for.
 /// - `load-task-state.sh` buckets state by lane scope and never instructs a lane
 ///   to resume or re-dispatch a task that is not its own — the cross-repo
 ///   contamination that made a lane investigate another product.
+/// - scope matching is path-component boundary based, so `…/wt/parking` never
+///   captures the sibling worktree `…/wt/parking-2`.
+/// - path normalisation is pinned on *both* path forms, not on host behaviour.
 /// - a legacy `task-state.md` written before the parked/cancelled sections
 ///   existed still parses.
 ///
@@ -63,7 +72,8 @@ void main() {
 
       /// A fresh directory inside the sandbox, used as a state dir or a worktree.
       Directory dir(String name) {
-        final created = Directory('${sandbox.path}/$name')..createSync();
+        final created = Directory('${sandbox.path}/$name')
+          ..createSync(recursive: true);
         return created;
       }
 
@@ -71,6 +81,10 @@ void main() {
       void writeState(Directory stateDir, String content) {
         File('${stateDir.path}/task-state.md').writeAsStringSync(content);
       }
+
+      Map<String, String> guardEnv() => {
+        'AEF_GUARD_STATE_DIR': '${sandbox.path}/guard',
+      };
 
       /// Feeds a `todo_write`-shaped payload to [script] on stdin.
       ///
@@ -97,15 +111,22 @@ void main() {
           environment: {
             'AEF_PROJECT_DIR': stateDir.path,
             'AEF_STATE_DIR': stateDir.path,
+            ...guardEnv(),
           },
         );
       }
 
       /// Runs an adapter with no stdin (check/load).
+      ///
+      /// [laneDir] pins the lane scope signal. The repetition ledger is always
+      /// redirected into the sandbox so guard escalation is hermetic and can
+      /// never be influenced by a developer's real `${TMPDIR}`.
       ProcessResult runAdapter(
         String script, {
         required Directory stateDir,
         required Directory cwd,
+        String? laneWorktree,
+        Map<String, String>? extraEnv,
       }) {
         return Process.runSync(
           'sh',
@@ -114,6 +135,9 @@ void main() {
           environment: {
             'AEF_PROJECT_DIR': stateDir.path,
             'AEF_STATE_DIR': stateDir.path,
+            if (laneWorktree != null) 'AEF_LANE_WORKTREE': laneWorktree,
+            ...guardEnv(),
+            ...?extraEnv,
           },
         );
       }
@@ -315,12 +339,19 @@ void main() {
         });
 
         test('an in_progress task DOES still trigger the guard', () {
+          // Non-toothless: the guard must keep its protective value over genuine
+          // mid-flight work. A task only counts as this lane's mid-flight work
+          // when it names the lane (worktree path or AEF_TASK_ID) — that is the
+          // documented convention the Manager annotates task lines with.
           final stateDir = dir('state');
+          final laneDir = dir('lane');
           runWithStdin(
             'save-task-state.sh',
             todoEvent([
               {
-                'content': 'Rewrite the parking shell adapters',
+                'content':
+                    'Rewrite the parking shell adapters '
+                    '(worktree ${laneDir.path})',
                 'status': 'in_progress',
               },
             ]),
@@ -332,6 +363,7 @@ void main() {
             'check-task-state.sh',
             stateDir: stateDir,
             cwd: stateDir,
+            laneWorktree: laneDir.path,
           );
 
           expect(
@@ -353,15 +385,19 @@ void main() {
           // Without this remedy a lane that cannot finish an item has no legal
           // move, which is exactly how the loop was observed in production.
           final stateDir = dir('state');
+          final laneDir = dir('lane');
           writeState(
             stateDir,
-            '# Task State\n\n# Pending Tasks\n\n$_inProgressMarker\n',
+            '# Task State\n\n# Pending Tasks\n\n'
+            '- [~] Rewrite the parking shell adapters '
+            '(worktree ${laneDir.path}) **(in progress)**\n',
           );
 
           final result = runAdapter(
             'check-task-state.sh',
             stateDir: stateDir,
             cwd: stateDir,
+            laneWorktree: laneDir.path,
           );
 
           final reason =
@@ -372,6 +408,194 @@ void main() {
           expect(reason, contains('report.md'));
           expect(reason, contains('RESULT:'));
           expect(reason, contains('do NOT edit the task list'));
+        });
+
+        test(
+          'an in_progress task belonging to the Manager does NOT block this lane',
+          () {
+            // The reported loop: the guard fired on the orchestrator session-level
+            // todo list that every lane inherited, and no lane-legal action could
+            // change the predicate the guard reads.
+            final stateDir = dir('state');
+            final laneDir = dir('lane');
+            writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] Await Human Decision HD-42 before proceeding **(in progress)**
+- [~] PartnerHub CI lane **(in progress)**
+''');
+
+            final result = runAdapter(
+              'check-task-state.sh',
+              stateDir: stateDir,
+              cwd: stateDir,
+              laneWorktree: laneDir.path,
+            );
+
+            expect(result.exitCode, 0);
+            expect(
+              result.stdout.toString().trim(),
+              isEmpty,
+              reason:
+                  'an item naming no lane of this lane is the Manager own; '
+                  'blocking on it is the deadlock, not protection',
+            );
+            expect(result.stderr.toString().trim(), isEmpty);
+          },
+        );
+
+        test('the guard escalates with changing text and then stops blocking', () {
+          // The convergence property: a lane that is scoped to a genuinely
+          // in-flight task but cannot finish it has no legal state mutation, so
+          // convergence cannot depend on the lane acting. Each repeat must
+          // therefore change the request, and the guard must eventually yield.
+          final stateDir = dir('state');
+          final laneDir = dir('lane');
+          writeState(
+            stateDir,
+            '# Task State\n\n# Pending Tasks\n\n'
+            '- [~] Rewrite the parking shell adapters '
+            '(worktree ${laneDir.path}) **(in progress)**\n',
+          );
+
+          final emissions = <String>[];
+          final decisions = <String?>[];
+          for (var i = 0; i < 5; i++) {
+            final result = runAdapter(
+              'check-task-state.sh',
+              stateDir: stateDir,
+              cwd: stateDir,
+              laneWorktree: laneDir.path,
+            );
+            expect(result.exitCode, 0, reason: 'always exit 0');
+            final raw = result.stdout.toString().trim();
+            if (raw.isEmpty) {
+              decisions.add(null);
+              continue;
+            }
+            final event = jsonDecode(raw) as Map<String, dynamic>;
+            decisions.add(event['decision'] as String?);
+            emissions.add(raw);
+          }
+
+          expect(
+            decisions.take(3).toList(),
+            everyElement('block'),
+            reason:
+                'genuine mid-flight work is re-asserted at full strength for '
+                'the whole escalation window',
+          );
+          expect(
+            decisions.skip(3),
+            everyElement(isNot('block')),
+            reason: 'the guard must eventually yield so the lane can stop',
+          );
+          expect(
+            emissions.toSet().length,
+            emissions.length,
+            reason:
+                'no two consecutive emissions may be byte-identical — that '
+                'invariant is what the GitHub issue #7 loop consisted of',
+          );
+        });
+
+        test('reconciling the task list re-arms the guard at full strength', () {
+          // Yielding must be per-state, not permanent: real progress resets the
+          // escalation count, so a genuinely lost task can never be waved
+          // through.
+          final stateDir = dir('state');
+          final laneDir = dir('lane');
+          final task =
+              '- [~] Rewrite the parking shell adapters '
+              '(worktree ${laneDir.path}) **(in progress)**';
+
+          for (var i = 0; i < 4; i++) {
+            runAdapter(
+              'check-task-state.sh',
+              stateDir: stateDir,
+              cwd: stateDir,
+              laneWorktree: laneDir.path,
+            );
+          }
+          writeState(
+            stateDir,
+            '# Task State\n\n# Pending Tasks\n\n'
+            '- [~] Second task (worktree ${laneDir.path}) **(in progress)**\n',
+          );
+
+          final result = runAdapter(
+            'check-task-state.sh',
+            stateDir: stateDir,
+            cwd: stateDir,
+            laneWorktree: laneDir.path,
+          );
+          final event =
+              jsonDecode(result.stdout.toString().trim())
+                  as Map<String, dynamic>;
+
+          expect(
+            event['decision'],
+            'block',
+            reason:
+                'a changed in-progress set is new work and must block again '
+                '(the previous task line was "$task")',
+          );
+        });
+
+        test(
+          'a task whose text declares a human gate is saved as parked, not in progress',
+          () {
+            // The canonical todo_write vocabulary is pending | in_progress |
+            // completed. There is no `blocked`, so a human-gated item can only
+            // be reported as in_progress — which trips the guard forever. The
+            // task content is therefore also honoured.
+            const gated = [
+              'Await Human Decision HD-42 before proceeding',
+              'Blocked on a human for the pricing call',
+              'Waiting for human QA to sign off',
+              'Needs the human decision recorded in [blocked]',
+            ];
+            final state = saveState([
+              for (final content in gated)
+                {'content': content, 'status': 'in_progress'},
+            ]);
+
+            for (final content in gated) {
+              expect(
+                state,
+                contains('- [!] $content **(blocked — awaiting human)**'),
+                reason:
+                    '"$content" declares a human gate and must persist parked',
+              );
+              expect(
+                state,
+                isNot(contains('- [~] $content')),
+                reason: '"$content" must never persist as in-progress work',
+              );
+            }
+          },
+        );
+
+        test('an ordinary in_progress task is never misfiled as parked', () {
+          // The marker convention is deliberately narrow: a false positive would
+          // silently hide real work from the guard. Note "parking" is a task
+          // noun here, not a parking signal.
+          final state = saveState([
+            {
+              'content': 'Rewrite the parking shell adapters',
+              'status': 'in_progress',
+            },
+            {
+              'content': 'Fix lane-parking deadlock for GH-7',
+              'status': 'in_progress',
+            },
+          ]);
+
+          expect(state, contains(_inProgressMarker));
+          expect(state, contains('- [~] Fix lane-parking deadlock for GH-7'));
+          expect(state, isNot(contains('**(blocked — awaiting human)**')));
         });
 
         test('a cancelled task does NOT trigger the guard', () {
@@ -597,14 +821,15 @@ laneB -> ${dir('laneB').path}
 
       group('load-task-state.sh backward compatibility', () {
         // A legacy file written before the parked/cancelled sections existed.
-        const legacy = '''
+        String legacy(String lanePath) =>
+            '''
 # Task State
 
 _Last updated: 2026-10-09 06:20:00_
 
 # Pending Tasks
 
-- [~] Legacy lane still running **(in progress)**
+- [~] Legacy lane still running (worktree $lanePath) **(in progress)**
 - [ ] Legacy not started
 
 # Completed Tasks
@@ -614,12 +839,13 @@ _Last updated: 2026-10-09 06:20:00_
 
         test('a legacy state file with no parked section still parses', () {
           final stateDir = dir('state');
-          writeState(stateDir, legacy);
+          final laneDir = dir('lane');
+          writeState(stateDir, legacy(laneDir.path));
 
           final result = runAdapter(
             'load-task-state.sh',
             stateDir: stateDir,
-            cwd: dir('laneA'),
+            cwd: laneDir,
           );
 
           expect(result.exitCode, 0, reason: 'load must always exit 0');
@@ -639,12 +865,14 @@ _Last updated: 2026-10-09 06:20:00_
 
         test('a legacy in_progress task still trips the guard', () {
           final stateDir = dir('state');
-          writeState(stateDir, legacy);
+          final laneDir = dir('lane');
+          writeState(stateDir, legacy(laneDir.path));
 
           final result = runAdapter(
             'check-task-state.sh',
             stateDir: stateDir,
             cwd: stateDir,
+            laneWorktree: laneDir.path,
           );
 
           final event =
@@ -652,6 +880,363 @@ _Last updated: 2026-10-09 06:20:00_
                   as Map<String, dynamic>;
           expect(event['decision'], 'block');
           expect(event['reason'], contains('Legacy lane still running'));
+        });
+      });
+
+      group('lane scope is matched on path-component boundaries', () {
+        /// A worktree whose name is a strict prefix-extension of [name]'s.
+        ///
+        /// `.../wt/parking` is a raw substring of `.../wt/parking-2`, of
+        /// `.../wt/parking2` and of the prose `lane-parking`. Substring
+        /// matching therefore classified three *other* lanes' tasks as this
+        /// lane's own and pulled them out of the "Manager-owned, do not act"
+        /// bucket — the exact contamination class the bucketing exists to
+        /// prevent, reintroduced through the bucketing itself.
+        test(
+          'a sibling worktree that shares this lane prefix is not in scope',
+          () {
+            final mine = dir('wt/parking');
+            final dashSibling = dir('wt/parking-2');
+            final gluedSibling = dir('wt/parking2');
+            final underscoreSibling = dir('wt/parking_old');
+            final nested = dir('wt/parking/nested');
+            final stateDir = dir('state');
+            writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] This lane (worktree ${mine.path}) **(in progress)**
+- [~] Dash sibling (worktree ${dashSibling.path}) **(in progress)**
+- [~] Glued sibling (worktree ${gluedSibling.path}) **(in progress)**
+- [~] Underscore sibling (worktree ${underscoreSibling.path}) **(in progress)**
+- [~] Nested below me (worktree ${nested.path}) **(in progress)**
+- [~] Fix lane-parking deadlock for GH-7 **(in progress)**
+- [~] An unassigned Manager task **(in progress)**
+''');
+
+            final context =
+                (jsonDecode(
+                          runAdapter(
+                            'load-task-state.sh',
+                            stateDir: stateDir,
+                            cwd: mine,
+                            laneWorktree: mine.path,
+                          ).stdout.toString().trim(),
+                        )['hookSpecificOutput']
+                        as Map<String, dynamic>)['additionalContext']
+                    as String;
+
+            final scoped = context.indexOf('Scoped to THIS lane');
+            final outOfScope = context.indexOf('OUT OF SCOPE');
+            final inScopeBlock = context.substring(scoped, outOfScope);
+            final outOfScopeBlock = context.substring(
+              outOfScope,
+              context.indexOf('Manager worktree map'),
+            );
+
+            // Exactly this lane, and a worktree genuinely nested beneath it.
+            expect(inScopeBlock, contains('This lane (worktree ${mine.path})'));
+            expect(
+              inScopeBlock,
+              contains('Nested below me (worktree ${nested.path})'),
+              reason: 'a path component prefix is still inside this lane',
+            );
+            for (final label in [
+              'Dash sibling',
+              'Glued sibling',
+              'Underscore sibling',
+              'Fix lane-parking deadlock for GH-7',
+              'An unassigned Manager task',
+            ]) {
+              expect(
+                inScopeBlock,
+                isNot(contains(label)),
+                reason: '"$label" must not be claimed as this lane own work',
+              );
+              expect(
+                outOfScopeBlock,
+                contains(label),
+                reason: '"$label" must stay in the do-not-act bucket',
+              );
+            }
+          },
+        );
+
+        test('the stop guard blocks only on the lane own in-flight work', () {
+          final mine = dir('wt/parking');
+          final sibling = dir('wt/parking-2');
+          final stateDir = dir('state');
+          writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] This lane (worktree ${mine.path}) **(in progress)**
+- [~] Sibling lane (worktree ${sibling.path}) **(in progress)**
+''');
+
+          final event =
+              jsonDecode(
+                    runAdapter(
+                      'check-task-state.sh',
+                      stateDir: stateDir,
+                      cwd: mine,
+                      laneWorktree: mine.path,
+                    ).stdout.toString().trim(),
+                  )
+                  as Map<String, dynamic>;
+
+          expect(event['decision'], 'block');
+          expect(
+            event['reason'],
+            contains('This lane (worktree ${mine.path})'),
+          );
+          expect(
+            event['reason'],
+            isNot(contains('Sibling lane (worktree ${sibling.path})')),
+            reason: 'a sibling lane in-flight task is not this lane block',
+          );
+        });
+      });
+
+      group('path normalisation is exercised on both path forms', () {
+        // `git rev-parse --show-toplevel` resolves symlinks (/var -> /private/var
+        // on macOS) while a path recorded by the Manager may not be. Both
+        // adapters normalise through realpath so the two forms compare equal.
+        //
+        // The symlink is created *by the test*, so this exercises the
+        // normalisation on every platform rather than inheriting whatever the
+        // host happens to do — which is what previously left the realpath call
+        // unpinned: the suite stayed green with the line deleted, and the scope
+        // test passed on macOS and Linux by different mechanisms, so CI pinned
+        // neither.
+        //
+        // The worktree is reached through a symlink whose own name differs from
+        // the real directory name. That matters: with a same-named alias the
+        // basename fallback term would match on its own and the test would pass
+        // with the realpath call deleted, pinning nothing.
+        late Directory realRoot;
+        late String resolvedRoot;
+        late String aliasPath;
+
+        setUp(() {
+          realRoot = dir('realroot/var/wt/parking');
+          // The canonical spelling, symlinks resolved. The task text uses this
+          // rather than the path Dart happens to hold, so the test does not
+          // inherit the host's own /var -> /private/var indirection.
+          resolvedRoot = realRoot.resolveSymbolicLinksSync();
+          final aliasParent = dir('aliasroot');
+          // `<sandbox>/aliasroot/lane-parking-link` -> `<sandbox>/realroot/var/wt/parking`
+          Link(
+            '${aliasParent.path}/lane-parking-link',
+          ).createSync(realRoot.path);
+          aliasPath = '${aliasParent.path}/lane-parking-link';
+        });
+
+        test(
+          'a resolved path matches an unresolved alias of the same worktree',
+          () {
+            final stateDir = dir('state');
+            writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] Resolved elsewhere by the Manager (worktree $resolvedRoot) **(in progress)**
+''');
+
+            final context =
+                (jsonDecode(
+                          runAdapter(
+                            'load-task-state.sh',
+                            stateDir: stateDir,
+                            cwd: realRoot,
+                            laneWorktree: aliasPath,
+                          ).stdout.toString().trim(),
+                        )['hookSpecificOutput']
+                        as Map<String, dynamic>)['additionalContext']
+                    as String;
+
+            expect(
+              context.indexOf('Resolved elsewhere by the Manager'),
+              lessThan(context.indexOf('OUT OF SCOPE')),
+              reason:
+                  'only realpath normalisation can equate an aliased lane path '
+                  'with the resolved path recorded by the Manager — the alias '
+                  'name and the real basename differ, so no other term can match',
+            );
+          },
+        );
+
+        test(
+          'an unresolved spelling of this lane still matches through the basename term',
+          () {
+            // The mirror image of the case above, and the one macOS actually
+            // hits: the lane side is already canonical (getcwd returns
+            // /private/var/...) while the Manager recorded the unresolved
+            // spelling (/var/...). realpath of the lane path cannot help — it
+            // only rewrites the side it is given — so this is carried by the
+            // worktree basename term, which is why both terms exist.
+            final aliasParent = dir('aliasroot');
+            Link(
+              '${aliasParent.path}/var',
+            ).createSync(Directory(realRoot.path).parent.parent.path);
+            final stateDir = dir('state');
+            writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] Recorded under the alias by the Manager (worktree ${aliasParent.path}/var/wt/parking) **(in progress)**
+''');
+
+            final context =
+                (jsonDecode(
+                          runAdapter(
+                            'load-task-state.sh',
+                            stateDir: stateDir,
+                            cwd: realRoot,
+                            laneWorktree: realRoot.path,
+                          ).stdout.toString().trim(),
+                        )['hookSpecificOutput']
+                        as Map<String, dynamic>)['additionalContext']
+                    as String;
+
+            expect(
+              context.indexOf('Recorded under the alias by the Manager'),
+              lessThan(context.indexOf('OUT OF SCOPE')),
+              reason:
+                  'the worktree basename term must bridge a canonical lane '
+                  'path and an unresolved path recorded by the Manager',
+            );
+          },
+        );
+
+        test('the stop guard normalises the same way load does', () {
+          final stateDir = dir('state');
+          writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] Resolved elsewhere by the Manager (worktree $resolvedRoot) **(in progress)**
+''');
+
+          final event =
+              jsonDecode(
+                    runAdapter(
+                      'check-task-state.sh',
+                      stateDir: stateDir,
+                      cwd: realRoot,
+                      laneWorktree: aliasPath,
+                    ).stdout.toString().trim(),
+                  )
+                  as Map<String, dynamic>;
+
+          expect(event['decision'], 'block');
+          expect(
+            event['reason'],
+            contains('Resolved elsewhere by the Manager'),
+          );
+        });
+
+        test('a genuinely different worktree is still excluded', () {
+          final stateDir = dir('state');
+          final other = dir('realroot/var/wt/parking-2');
+          writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] A different worktree (worktree ${other.path}) **(in progress)**
+''');
+
+          final context =
+              (jsonDecode(
+                        runAdapter(
+                          'load-task-state.sh',
+                          stateDir: stateDir,
+                          cwd: realRoot,
+                          laneWorktree: realRoot.path,
+                        ).stdout.toString().trim(),
+                      )['hookSpecificOutput']
+                      as Map<String, dynamic>)['additionalContext']
+                  as String;
+
+          expect(
+            context.indexOf('A different worktree'),
+            greaterThan(context.indexOf('OUT OF SCOPE')),
+            reason: 'normalisation must not widen scope, only align path forms',
+          );
+        });
+
+        test('check and load classify the same task identically', () {
+          // The scope rule is duplicated into both adapters because they must
+          // stand alone as hook entry points. A divergence between them means a
+          // task is "mine" to one and "not mine" to the other, so it is pinned.
+          final mine = dir('wt/parking');
+          final sibling = dir('wt/parking-2');
+          final stateDir = dir('state');
+          writeState(stateDir, '''
+# Task State
+
+# Pending Tasks
+
+- [~] This lane (worktree ${mine.path}) **(in progress)**
+- [~] Sibling lane (worktree ${sibling.path}) **(in progress)**
+- [~] Manager task **(in progress)**
+''');
+
+          final context =
+              (jsonDecode(
+                        runAdapter(
+                          'load-task-state.sh',
+                          stateDir: stateDir,
+                          cwd: mine,
+                          laneWorktree: mine.path,
+                        ).stdout.toString().trim(),
+                      )['hookSpecificOutput']
+                      as Map<String, dynamic>)['additionalContext']
+                  as String;
+
+          final event =
+              jsonDecode(
+                    runAdapter(
+                      'check-task-state.sh',
+                      stateDir: stateDir,
+                      cwd: mine,
+                      laneWorktree: mine.path,
+                    ).stdout.toString().trim(),
+                  )
+                  as Map<String, dynamic>;
+          final reason = event['reason'] as String;
+
+          for (final label in ['This lane (worktree ${mine.path})']) {
+            expect(
+              reason,
+              contains(label),
+              reason: 'check must block on what load calls in scope',
+            );
+            expect(
+              context.indexOf(label),
+              lessThan(context.indexOf('OUT OF SCOPE')),
+            );
+          }
+          for (final label in [
+            'Sibling lane (worktree ${sibling.path})',
+            'Manager task',
+          ]) {
+            expect(
+              reason,
+              isNot(contains('- $label')),
+              reason: 'check must ignore what load calls out of scope',
+            );
+            expect(
+              context.indexOf(label),
+              greaterThan(context.indexOf('OUT OF SCOPE')),
+            );
+          }
         });
       });
     },

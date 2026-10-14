@@ -12,7 +12,8 @@ framework depends on these adapters existing or being wired.
 | `task-metrics.py` | Optional offline task/run events and JSON/Markdown duration, rework, and QA summaries. Python 3.9+ standard library; no lifecycle authority. See [TASK_METRICS.md](../../docs/engineering/TASK_METRICS.md). |
 | `save-task-state.sh` | Reads a Devin-shaped `todo_write` hook JSON event from stdin and persists it to `$AEF_STATE_DIR/task-state.md` (`# Pending Tasks` / `# Parked Tasks` / `# Cancelled Tasks` / `# Completed Tasks`), preserving `active-worktrees.md` when present. Always exits 0. |
 | `load-task-state.sh` | Session-start adapter: emits the persisted task state back as hook context so a lane can pick up **its own** work after crash/compaction. Always exits 0. |
-| `check-task-state.sh` | Stop-style adapter: reports unreconciled **in-progress** tasks so the task list is accurate before the session ends. Always exits 0. |
+| `check-task-state.sh` | Stop-style adapter: reports unreconciled **in-progress tasks scoped to the current lane** so the task list is accurate before the session ends. Scope-aware and self-limiting — see below. Always exits 0. |
+| `launch-preflight-check.sh` | Parameterizable pre-flight check for a subagent lane: required tools on PATH, worktree exists and is registered, expected branch checked out, HEAD recorded, and the worktree is **not** inside OS temporary space. |
 
 ## Task-state markers
 
@@ -32,12 +33,17 @@ Two consequences the markers exist to prevent:
 - **`blocked` must not collapse into `in_progress`.** A lane has no legal remedy
   for an in-progress item it cannot finish (only the Manager may advance
   lifecycle state), so a stop-guard keyed on `- [~]` deadlocks such a lane into
-  re-emitting its block message until the session is cut. `check-task-state.sh`
-  therefore fires only on `- [~]`, and names **three** remedies — the third being
-  "write `report.md`, emit your single `RESULT:` line, stop; the task list stays
-  Manager-owned".
+  re-emitting its block message until the session is cut.
 - **`blocked` must not collapse into `pending` either**, or the next session is
   told to go and finish it.
+
+The canonical `todo_write` vocabulary is `pending | in_progress | completed` and
+has **no** "parked" status, so a lane holding a human-gated item has nothing to
+report it with except `in_progress`. `save-task-state.sh` therefore also treats
+an `in_progress` item whose own text declares a human gate (`awaiting human`,
+`awaiting human decision`, `blocked on human`, `needs a human`, `human-gated`,
+`[parked]`, …) as parked. Detection never depends on a host status vocabulary
+the framework does not control, detect, or require.
 
 `load-task-state.sh` reads the same file but re-buckets it against a determinable
 lane scope (this lane's worktree path, and optionally `AEF_TASK_ID`). Items that
@@ -47,10 +53,43 @@ from the Manager and the appended worktree map routinely lists lanes in **other
 repositories**. Re-dispatching, re-queuing, or re-ordering a task is stated there
 as a Manager-only action; a lane records it and reports.
 
+Scope matching is **path-component boundary** based, never raw substring:
+`…/wt/parking` matches `…/wt/parking` and `…/wt/parking/…` but never
+`…/wt/parking-2`, `…/wt/parking2` or the prose `lane-parking`. Substring
+matching let a sibling lane's task be bucketed as this lane's own — the exact
+contamination the bucketing exists to prevent, reintroduced through it.
+
 Legacy `task-state.md` files written before the parked/cancelled sections existed
 still parse: sections are keyed by heading, so a missing heading simply yields an
 empty bucket.
-| `launch-preflight-check.sh` | Parameterizable pre-flight check for a subagent lane: required tools on PATH, worktree exists and is registered, expected branch checked out, HEAD recorded, and the worktree is **not** inside OS temporary space. |
+
+## Why the stop guard cannot deadlock
+
+`check-task-state.sh` blocks a stop, so a blocked agent needs a remedy it can
+legally take. On its own it had none: the state file is Manager-owned and
+inherited, a lane may not edit it, and a human-gated item is `in_progress` — so
+the guard re-prompted byte-for-byte identically until the session was cut
+(GitHub issue #7). Three properties make it both non-toothless and terminal:
+
+1. **Only this lane's own in-progress tasks can block.** An item naming neither
+   this lane's worktree nor its `AEF_TASK_ID` belongs to the Manager or to
+   another lane, and reconciling it is what produced the loop. Both adapters use
+   the same scope rule, so a task is never "mine" to one and "not mine" to the
+   other.
+2. **A parked item never blocks** — whether it got there via a host status or via
+   content-derived parking.
+3. **Identical repeats escalate, then yield.** A lane-scoped ledger in
+   `$AEF_GUARD_STATE_DIR` (default `${TMPDIR:-/tmp}/aef-task-guard`, deliberately
+   outside both the repository and the Manager state directory) records the last
+   blocked-on set. Each repeat emits materially different text; after
+   `AEF_GUARD_MAX_BLOCKS` (default 3) the guard emits a final **advisory** with
+   no `decision: block`, so the session can end. Any change to the in-progress
+   set resets the count, so genuine mid-flight work is always re-asserted at full
+   strength.
+
+Result: for an unchanging state file the emission sequence is strictly changing
+and then non-blocking, so no sequence of legal lane actions — including none at
+all — produces unbounded repeated identical blocks.
 
 ## Wiring
 

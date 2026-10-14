@@ -19,6 +19,14 @@
 #   blocked / parked / ... -> `- [!] <content> **(blocked — awaiting human)**`
 #   cancelled / canceled   -> `- [-] <content> **(cancelled)**`
 #
+# A declared human gate in the task CONTENT is also honoured for `in_progress`
+# items, because the canonical `todo_write` vocabulary is
+# `pending | in_progress | completed` and has no "parked" status at all: a lane
+# holding an item gated on a human has nothing to report it with except
+# `in_progress`, which is persisted as `- [~]` and trips the stop guard on
+# every stop attempt. Deriving "parked" from content removes that dependency on
+# a host status vocabulary the framework does not control, detect or require.
+#
 # This is a reference adapter, not framework policy: wiring it to a host hook
 # (e.g. `.devin/hooks`) is product-side. It ALWAYS exits 0 — a hook must never
 # block the tool call it observes.
@@ -68,6 +76,32 @@ CANCELLED = {
     "superseded", "obsolete",
 }
 
+# An `in_progress` item whose own text declares a human gate is not in-flight
+# agent work - it is parked. Writing it as `- [~]` is what made the stop guard
+# re-prompt forever (GitHub issue #7): the lane could not finish the item, and
+# the task list is Manager-owned so it could not legally move it either. Plain
+# substrings, matched case-insensitively; deliberately narrow, because a false
+# positive silently hides real work from the guard.
+HUMAN_GATE_MARKERS = (
+    "await human", "await a human", "await the human",
+    "awaiting human", "awaiting a human", "awaiting the human",
+    "await human decision", "awaiting human decision", "await a human decision",
+    "awaiting a human decision", "awaiting the human decision",
+    "awaiting decision", "await decision",
+    "wait for human", "wait on human", "wait for a human",
+    "waiting for human", "waiting on human", "waiting for a human",
+    "blocked on human", "blocked on a human", "blocked-on-human",
+    "need human", "needs human", "need a human", "needs a human", "needs the human",
+    "human-gated", "human blocked", "human-blocked", "human sign-off",
+    "parked on human", "parked on a human",
+    "[parked]", "[blocked]",
+)
+
+
+def is_parked_by_content(content):
+    lowered = str(content).lower()
+    return any(marker in lowered for marker in HUMAN_GATE_MARKERS)
+
 
 def is_state(status, names, prefixes):
     status = status.strip().lower().replace(" ", "_")
@@ -87,7 +121,10 @@ for t in todos:
     elif is_state(status, CANCELLED, ("cancelled", "canceled", "wont_fix", "wontfix")):
         cancelled.append(f"- [-] {content} **(cancelled)**")
     elif status.strip().lower() == "in_progress":
-        pending.append(f"- [~] {content} **(in progress)**")
+        if is_parked_by_content(content):
+            parked.append(f"- [!] {content} **(blocked — awaiting human)**")
+        else:
+            pending.append(f"- [~] {content} **(in progress)**")
     else:
         pending.append(f"- [ ] {content}")
 

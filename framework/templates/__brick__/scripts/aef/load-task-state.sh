@@ -83,23 +83,65 @@ for raw in content.splitlines():
         body.append(raw)
 blocks.append((heading, body))
 
-# A task line belongs to this lane only when it names this lane, by worktree
-# path or by task id. With no scope signal at all, nothing is in scope.
+# --- lane scope ---------------------------------------------------------------
+# A task line belongs to this lane only when it names this lane, by worktree path
+# or by task id. With no scope signal at all, nothing is in scope.
 # Both sides are compared through realpath because `git rev-parse --show-toplevel`
 # resolves symlinks (/var -> /private/var on macOS) while a path recorded by the
 # Manager may not be; the bare worktree basename is the last-resort signal.
+#
+# A term matches only on a path-component boundary. Bare substring matching is
+# wrong: `.../wt/parking` is a substring of `.../wt/parking-2`, so a sibling
+# lane task was bucketed as this lane own and was pulled *out* of the
+# "Manager-owned, do not act" bucket - the same contamination class this
+# bucketing exists to prevent, reintroduced through the bucketing itself.
+#
+# A full path is additionally delimited by `/` on both sides, so it can never be
+# a suffix of a longer path (`foo/var/tmp/wt/parking`). A bare basename is
+# delimited by non-component characters instead, because it normally appears
+# *between* separators (`/wt/parking`) yet must never be part of a longer
+# component (`parking-2`, `parking2`, `lane-parking`).
+#
+# This block is kept identical to the one in check-task-state.sh: a task that is
+# "mine" to one adapter and "not mine" to the other is a defect.
 terms = []
-for value in (lane_dir.strip(), lane_task_id):
-    if not value:
-        continue
-    terms.append(value)
-    terms.append(os.path.realpath(value))
-if lane_dir.strip():
-    terms.append(os.path.basename(lane_dir.rstrip("/")))
+lane = lane_dir.strip().rstrip("/")
+if lane:
+    terms.append((lane, "path"))
+    terms.append((os.path.realpath(lane).rstrip("/"), "path"))
+    terms.append((os.path.basename(lane), "name"))
+if lane_task_id.strip():
+    terms.append((lane_task_id.strip(), "name"))
+
+
+def _component_char(ch):
+    return ch.isalnum() or ch in "-_."
+
+
+def _path_char(ch):
+    return ch.isalnum() or ch in "-_./\\"
+
+
+def _term_matches(text, term, extends):
+    if not term:
+        return False
+    idx = text.find(term)
+    while idx != -1:
+        end = idx + len(term)
+        before = text[idx - 1] if idx > 0 else ""
+        after = text[end] if end < len(text) else ""
+        if not extends(before) and not extends(after):
+            return True
+        idx = text.find(term, idx + 1)
+    return False
 
 
 def in_scope(text):
-    return bool(terms) and any(term and term in text for term in terms)
+    for term, kind in terms:
+        boundary = _path_char if kind == "path" else _component_char
+        if _term_matches(text, term, boundary):
+            return True
+    return False
 
 
 mine, theirs, closed, other = [], [], [], []
