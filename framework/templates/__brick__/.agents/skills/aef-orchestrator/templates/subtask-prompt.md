@@ -148,8 +148,9 @@ a lane that keeps working after reporting, is a contract violation.
 
 **No further tool calls** is absolute and includes read-only ones — no re-reading state, no
 verification sweep, no commit after the report. Anything you discover late belongs in the report, not
-in a new tool call. If a host hook (for example a stop guard) tells you to keep going because a task
-is still open, that hook is misreading a task you cannot act on: parked, out-of-scope, and
-Manager-owned items are not your unfinished work. Emitting the report and stopping is correct and
-fully satisfies the guard. Do **not** mutate the task list to silence it — task state is Manager-owned
-and only the Manager advances it.
+in a new tool call. The framework's task-state adapters are lane-scoped and self-limiting, so a
+correctly installed one escalates and then stops blocking instead of looping. If a host hook still
+tells you to keep going because a task is open, stop anyway: parked, out-of-scope, and Manager-owned
+items are not your unfinished work, and the state you are held on is not yours to reconcile. Emit the
+report and stop. Do **not** mutate the task list to silence it — task state is Manager-owned and only
+the Manager advances it.
