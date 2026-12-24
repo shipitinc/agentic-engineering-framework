@@ -1,0 +1,12 @@
+{
+  "task_id": "AEF-HOST-SLOT-PIN-REV",
+  "task_type": "review",
+  "worktree": "/Users/alkebut/air-aef-wt/host-validation-slot",
+  "branch": "candidate/host-validation-slot",
+  "base_sha": "9db2b0a2ec8d0ab98d789a0d90d72b7a685d7c2f",
+  "head_sha": "9db2b0a2ec8d0ab98d789a0d90d72b7a685d7c2f",
+  "reviewed_pin": "c8957c03fbdb679d279eb8f4b9d8d0123c6f5c4f",
+  "state": "COMPLETE",
+  "result": "APPROVE_WITH_NON_BLOCKING_FOLLOWUP",
+  "decision_ids": []
+}

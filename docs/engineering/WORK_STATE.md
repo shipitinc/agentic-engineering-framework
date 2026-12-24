@@ -853,3 +853,15 @@ or host tooling installation. Preserve the exact source commit when integrating;
 if rewritten, recompute provenance, repin and repeat the distribution checks.
 Before adoption, each opt-in host must document its wrapper, timeout signal and
 evidence for distinguishing a busy slot from a failed gate.
+
+### Host validation slot - pin review
+
+`AEF-HOST-SLOT-PIN-REV` independently approved `c8957c0` with non-blocking
+follow-ups at evidence HEAD `9db2b0a`. The reviewer repeated normal bootstrap
+and modified-template rejection using the compiled CLI. No corrections
+required. See `dispatch/tasks/AEF-HOST-SLOT-PIN-REV/report.md`.
+
+STATE: Ready for local integration, not published. The embedded revision
+identifies template source, not the later CLI build commit. Before publication,
+retain immutable build inputs, checksums and validation evidence for each
+distributed executable. Local build paths alone are not release evidence.
