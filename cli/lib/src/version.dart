@@ -11,4 +11,4 @@ const String frameworkCliVersion = '0.1.0';
 /// authoritative revision for provenance and brick integrity validation.
 /// Updated during release process.
 const String frameworkEmbeddedRevision =
-    '471f92efa5ed11b2d221c01bf2e62f0c92488048';
+    'c636b6cbbdd663164b5af80d04006228a6a4c219';
