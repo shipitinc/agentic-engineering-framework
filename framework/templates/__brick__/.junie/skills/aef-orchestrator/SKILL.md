@@ -131,6 +131,19 @@ the cleanup checklist. The child MUST return a report conforming to `SUBTASK_REP
 child's only outcome token is the `RESULT:` token its own agent file defines, and the Manager — not the
 child — normalizes it into an envelope `status` (§7).
 
+If host policy provides a shared validation slot, record its invocation alongside
+each affected foreground command. Keep the original gate, sandbox, working
+directory, preflight and project locks intact. Assign one owner to acquire the
+slot before project locks; never nest acquisitions or wait for another lane
+while holding it. Bound the wait by the lane budget. If acquisition fails,
+report the gate as not run, not as a test failure or pass. A gate that started
+must instead report its actual result. Hosts without this policy need no wrapper.
+
+At handoff, account for lane-owned processes and editor folders separately from
+Git worktrees. Follow workspace registration requirements. Do not stop shared
+services or infer permission to remove a checkout from a clean status. Preserve
+unmerged work, ignored configuration, review evidence and pending handoffs.
+
 Every dispatch is persisted as a file before launch (see §14).
 
 ## 5. Lane naming, admission, and bounded waits

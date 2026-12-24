@@ -97,6 +97,11 @@ Run each command below and report its exact result. Report `n/a` only with a sta
 Do not weaken, skip, delete, or ignore a test to reach a green result. If a required command cannot
 pass, report the failure with evidence instead of working around it.
 
+If the dispatch specifies a shared slot, acquire it only once for each designated
+foreground job. Release it on exit or cancellation. Never use it for persistent
+services. If the slot cannot be acquired, report the blocked command and wait
+duration under **Unresolved issues**; do not bypass coordination.
+
 ## Hard rules for the child
 
 - Write only inside `OWNED_PATHS`; never touch `PROHIBITED_PATHS`.
@@ -123,6 +128,8 @@ pass, report the failure with evidence instead of working around it.
 ## Cleanup before returning
 
 - [ ] Stop every server, watcher, or stub process you started; report any port/PID left running.
+- [ ] Report editor roots still indexing completed work and any shared processes that
+      must remain running. Do not remove worktrees as part of process cleanup.
 - [ ] Remove temporary build/download artifacts outside the project's declared evidence directory.
 - [ ] Leave the worktree's tracked files clean and committed, matching the reported `HEAD_SHA`.
 
