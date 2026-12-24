@@ -824,3 +824,32 @@ SAFE_PARALLEL: Read-only review; avoid concurrent adapter generation.
 NEXT_AUTOMATIC_ACTION: Review the optional wrapper and lane cleanup guidance.
 SELF_EDITS: Candidate ledger; no gate changes.
 CONVENTIONS_USED: Existing dispatch header, blocked outcomes and cleanup checklist.
+
+### Host validation slot - local distribution candidate (2026-12-24 UTC)
+
+`AEF-HOST-SLOT-REV` returned `APPROVE_WITH_NON_BLOCKING_FOLLOWUP` for the
+tracked diff on `ccd4787`. The committed diff at
+`c636b6cbbdd663164b5af80d04006228a6a4c219` matches the review digest
+`bccd24464069bada0cc28890eb019050e18215615dab7ff90d538c4f9deb5a2b`.
+See `dispatch/tasks/AEF-HOST-SLOT-REV/report.md` for scope and follow-ups.
+
+Local pin `c8957c03fbdb679d279eb8f4b9d8d0123c6f5c4f` adds the source revision
+and brick hash `3b8ba9ce6cf509d0cf1dc6b0822b775e83c6089ec0389cf8405274023827a3a3`
+to the existing registry and embeds that source revision. No template changed
+in the pin commit. The pin is separate from the reviewed source diff.
+
+On macOS arm64 with Dart 3.13.5, the pin passed adapter drift (138), CI
+formatting (32 files), analysis, the full CLI suite (216 tests), and executable
+compilation. The local executable SHA-256 was
+`9b315fe857887dabef3e3cd99efacae4e56289a5a725981a9826d20144567523`.
+With test mode unset, a clean disposable consumer bootstrapped 101 artifacts
+from an archive of the pinned templates under the trusted framework checkout.
+Verified the manifest revision and both slot instructions. A copy without
+trusted origin failed preflight; a modified copy under the trusted checkout
+failed integrity validation (exit 20) and left the consumer clean.
+
+STATE: Pin review pending before integration. No publication, product upgrade
+or host tooling installation. Preserve the exact source commit when integrating;
+if rewritten, recompute provenance, repin and repeat the distribution checks.
+Before adoption, each opt-in host must document its wrapper, timeout signal and
+evidence for distinguishing a busy slot from a failed gate.
